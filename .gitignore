@@ -1,0 +1,27 @@
+# ===== Python =====
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# ===== Virtual Environment =====
+venv/
+.env/
+.venv/
+
+# ===== Credentials & Secrets =====
+credentials.json
+token.json
+summaries.json
+
+# ===== Uploaded / Temporary Files =====
+uploads/
+*.log
+
+# ===== IDE / Editor Files =====
+.vscode/
+.idea/
+
+# ===== OS Files =====
+.DS_Store
+Thumbs.db

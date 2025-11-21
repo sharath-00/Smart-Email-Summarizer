@@ -33,7 +33,9 @@ STOPWORDS: Set[str] = set(
 )
 
 ACTION_HINTS: Set[str] = {
-    'apply', 'register', 'submit', 'enroll', 'attend', 'pay', 'upload', 'fill', 'complete', 'verify', 'participate', 'join'
+    'apply', 'register', 'submit', 'enroll', 'attend', 'pay', 'upload', 'fill', 'complete', 'verify', 'participate', 'join',
+    'contact', 'visit', 'collect', 'bring', 'carry', 'download', 'print', 'sign', 'acknowledge', 'confirm', 'respond',
+    'inform', 'notify', 'report', 'check', 'review', 'read', 'understand', 'note', 'remember', 'ensure'
 }
 
 DEADLINE_HINTS: Set[str] = {
@@ -61,12 +63,17 @@ def _remove_boilerplate(text: str) -> str:
 # --- Abstractive helpers ---
 CANONICAL_ACTIONS = [
     (re.compile(r"extended|extension|postponed|rescheduled", re.I), "deadline extended"),
-    (re.compile(r"opens|open|commence|start", re.I), "registration opens"),
-    (re.compile(r"close|closing|ends|last date|deadline|due", re.I), "registration deadline"),
-    (re.compile(r"payment|fee|fees|pay", re.I), "fee payment"),
-    (re.compile(r"exam|examination", re.I), "exam update"),
-    (re.compile(r"workshop|seminar|webinar|orientation|session", re.I), "event announcement"),
+    (re.compile(r"opens|open|commence|start|begins", re.I), "registration opens"),
+    (re.compile(r"close|closing|ends|last date|deadline|due|final", re.I), "registration deadline"),
+    (re.compile(r"payment|fee|fees|pay|amount|cost", re.I), "fee payment"),
+    (re.compile(r"exam|examination|test|assessment", re.I), "exam update"),
+    (re.compile(r"workshop|seminar|webinar|orientation|session|event", re.I), "event announcement"),
     (re.compile(r"submit|submission|upload|fill|apply|register|enrol|enroll", re.I), "action required"),
+    (re.compile(r"result|grade|marks|score", re.I), "result announcement"),
+    (re.compile(r"holiday|break|vacation", re.I), "holiday notice"),
+    (re.compile(r"scholarship|financial aid|grant", re.I), "scholarship notice"),
+    (re.compile(r"placement|job|recruitment|interview", re.I), "placement notice"),
+    (re.compile(r"contact|visit|meet|collect|bring", re.I), "office visit required"),
 ]
 
 GENERIC_WORDS: Set[str] = set("notice update information details course courses department college student students university office".split())
@@ -290,9 +297,12 @@ def _extract_venue(text: str) -> str:
     m = VENUE_RE.search(text)
     if m:
         v = m.group(1).strip()
+        # Filter out long, irrelevant venue text
+        if len(v) > 50:
+            return None
         return _compress_sentence(v)
     # other patterns like 'in Auditorium' or 'at Block X'
-    m2 = re.search(r"\b(in|at)\s+(Auditorium|Seminar Hall|Main Hall|Block [A-Z]|Room [0-9A-Z-]+)\b", text, re.I)
+    m2 = re.search(r"\b(in|at)\s+(Auditorium|Seminar Hall|Main Hall|Block [A-Z]|Room [0-9A-Z-]+|Office|Department)\b", text, re.I)
     if m2:
         return _compress_sentence(m2.group(0))
     return None
@@ -315,12 +325,417 @@ def _find_actions(sentences: List[str]) -> List[str]:
     return actionable[:3]
 
 
+def _detect_urgency(text: str, date_str: str) -> str:
+    """Detect urgency level based on keywords and time proximity."""
+    text_lower = text.lower()
+    
+    # High urgency indicators
+    urgent_keywords = ['urgent', 'immediately', 'asap', 'emergency', 'deadline today', 'last day']
+    if any(keyword in text_lower for keyword in urgent_keywords):
+        return "high"
+    
+    # Check if deadline is very close (within 3 days)
+    if date_str:
+        try:
+            from datetime import datetime, timedelta
+            deadline = datetime.strptime(date_str, "%Y-%m-%d")
+            days_until = (deadline - datetime.now()).days
+            
+            if days_until <= 1:
+                return "high"
+            elif days_until <= 3:
+                return "medium"
+        except:
+            pass
+    
+    # Medium urgency indicators
+    medium_keywords = ['important', 'priority', 'soon', 'quickly', 'deadline approaching']
+    if any(keyword in text_lower for keyword in medium_keywords):
+        return "medium"
+    
+    return "low"
+
+
+def _classify_notice_type(text: str, action: str) -> str:
+    """Classify the type of notice for better categorization."""
+    text_lower = text.lower()
+    
+    if 'exam' in text_lower or 'examination' in text_lower:
+        return "Exam Notice"
+    elif 'registration' in text_lower or 'enroll' in text_lower:
+        return "Registration Notice"
+    elif 'fee' in text_lower or 'payment' in text_lower:
+        return "Fee Payment Notice"
+    elif 'workshop' in text_lower or 'seminar' in text_lower or 'webinar' in text_lower:
+        return "Event Notice"
+    elif 'holiday' in text_lower or 'break' in text_lower:
+        return "Holiday Notice"
+    elif 'result' in text_lower or 'grade' in text_lower:
+        return "Result Notice"
+    elif 'scholarship' in text_lower or 'financial aid' in text_lower:
+        return "Scholarship Notice"
+    elif 'placement' in text_lower or 'job' in text_lower or 'recruitment' in text_lower:
+        return "Placement Notice"
+    else:
+        return "General Notice"
+
+
+def _extract_email_context(clean_text: str) -> Dict[str, Any]:
+    """Extract comprehensive context from email content for better summarization."""
+    context = {}
+    
+    # Extract the main subject/topic
+    subject_patterns = [
+        r"subject[:\-]\s*([^\n]{10,100})",
+        r"regarding[:\-]\s*([^\n]{10,100})",
+        r"about[:\-]\s*([^\n]{10,100})",
+        r"re[:\-]\s*([^\n]{10,100})"
+    ]
+    
+    for pattern in subject_patterns:
+        match = re.search(pattern, clean_text, re.IGNORECASE)
+        if match:
+            context['main_topic'] = match.group(1).strip()
+            break
+    
+    # Extract specific instructions or requirements
+    instruction_patterns = [
+        r"students?\s+(?:are\s+)?(?:requested\s+to\s+)?(?:should\s+)?(?:must\s+)?(submit|register|apply|contact|visit|collect|bring|carry|download|print|sign|acknowledge|confirm|respond|inform|notify|report|check|review|read|understand|note|remember|ensure)\s+([^\.\n]{10,80})",
+        r"please\s+(submit|register|apply|contact|visit|collect|bring|carry|download|print|sign|acknowledge|confirm|respond|inform|notify|report|check|review|read|understand|note|remember|ensure)\s+([^\.\n]{10,80})",
+        r"kindly\s+(submit|register|apply|contact|visit|collect|bring|carry|download|print|sign|acknowledge|confirm|respond|inform|notify|report|check|review|read|understand|note|remember|ensure)\s+([^\.\n]{10,80})",
+        r"note\s+that\s+([^\.\n]{15,100})",
+        r"important[:\-]\s*([^\.\n]{15,100})"
+    ]
+    
+    instructions = []
+    for pattern in instruction_patterns:
+        matches = re.findall(pattern, clean_text, re.IGNORECASE)
+        for match in matches:
+            if isinstance(match, tuple):
+                # Handle patterns with multiple groups
+                instruction = ' '.join([m for m in match if m.strip()])
+            else:
+                instruction = match.strip()
+            
+            if len(instruction) > 10:
+                instructions.append(instruction)
+    
+    context['instructions'] = instructions[:3]  # Take top 3 most relevant
+    
+    # Extract specific dates and events
+    event_patterns = [
+        r"(?:exam|test|assessment)\s+(?:on|scheduled\s+for|will\s+be\s+held)\s+([^\.\n]{10,80})",
+        r"(?:workshop|seminar|event)\s+(?:on|scheduled\s+for|will\s+be\s+held)\s+([^\.\n]{10,80})",
+        r"(?:submission|registration|application)\s+(?:deadline|last\s+date|due)\s+([^\.\n]{10,80})",
+        r"(?:results?|grades?)\s+(?:will\s+be\s+)?(?:declared|published|released)\s+([^\.\n]{10,80})"
+    ]
+    
+    events = []
+    for pattern in event_patterns:
+        matches = re.findall(pattern, clean_text, re.IGNORECASE)
+        for match in matches:
+            events.append(match.strip())
+    
+    context['events'] = events[:2]  # Take top 2 most relevant
+    
+    # Extract consequences or next steps
+    consequence_patterns = [
+        r"(?:failure\s+to|if\s+you\s+don't|otherwise)\s+([^\.\n]{20,120})",
+        r"(?:after|following)\s+(?:this|submission)\s+([^\.\n]{20,120})",
+        r"(?:next\s+step|subsequently|then)\s+([^\.\n]{20,120})"
+    ]
+    
+    consequences = []
+    for pattern in consequence_patterns:
+        matches = re.findall(pattern, clean_text, re.IGNORECASE)
+        for match in matches:
+            consequences.append(match.strip())
+    
+    context['consequences'] = consequences[:2]
+    
+    return context
+
+
+def _create_enhanced_email_summary(data: Dict[str, Any], original_text: str = "") -> Dict[str, Any]:
+    """Create an enhanced, email-specific summary that's crystal clear."""
+    sections = {}
+    
+    # Extract email context for better understanding
+    email_context = _extract_email_context(original_text) if original_text else {}
+    
+    # Notice Type and Urgency
+    sections['header'] = {
+        'type': data['notice_type'],
+        'urgency': data['urgency'],
+        'keywords': data['keywords'][:3] if data['keywords'] else []
+    }
+    
+    # Enhanced "What" section - more descriptive and contextual
+    what_parts = []
+    
+    # Use email context if available
+    if email_context.get('main_topic'):
+        what_parts.append(f"Regarding: {email_context['main_topic']}")
+    elif data['keywords']:
+        # Create more natural descriptions
+        keywords = data['keywords'][:3]
+        if 'registration' in [k.lower() for k in keywords]:
+            what_parts.append("Registration process and requirements")
+        elif 'exam' in [k.lower() for k in keywords]:
+            what_parts.append("Exam-related information and schedules")
+        elif 'fee' in [k.lower() for k in keywords]:
+            what_parts.append("Fee payment details and procedures")
+        else:
+            what_parts.append(f"Information about {', '.join(keywords)}")
+    
+    # Add specific action context
+    if data['action'] and data['action'] != 'update':
+        action_desc = {
+            'deadline extended': 'Deadline has been extended',
+            'registration opens': 'Registration is now open',
+            'registration deadline': 'Registration deadline approaching',
+            'fee payment': 'Fee payment required',
+            'exam update': 'Exam schedule or details updated',
+            'event announcement': 'New event or workshop announced',
+            'action required': 'Action required from students'
+        }
+        what_parts.append(action_desc.get(data['action'], data['action']))
+    
+    sections['what'] = '. '.join(what_parts) if what_parts else "College communication requiring attention"
+    
+    # Enhanced "When" section with more context
+    when_info = []
+    if data['date_str']:
+        try:
+            from datetime import datetime
+            deadline = datetime.strptime(data['date_str'], "%Y-%m-%d")
+            formatted_date = deadline.strftime('%d %b %Y (%A)')
+            
+            # Determine if it's a deadline or event date
+            if data['action'] in ['registration deadline', 'deadline extended']:
+                when_info.append(f"Deadline: {formatted_date}")
+            else:
+                when_info.append(f"Date: {formatted_date}")
+            
+            days_until = (deadline - datetime.now()).days
+            if days_until >= 0:
+                if days_until == 0:
+                    when_info.append("⚠️ DUE TODAY!")
+                elif days_until == 1:
+                    when_info.append("⚠️ Due tomorrow!")
+                elif days_until <= 3:
+                    when_info.append(f"⚠️ Only {days_until} days left!")
+                else:
+                    when_info.append(f"({days_until} days remaining)")
+        except:
+            when_info.append(f"Date: {data['date_str']}")
+    
+    if data['time_str']:
+        when_info.append(f"Time: {data['time_str']}")
+    
+    # Add event-specific timing if available
+    if email_context.get('events'):
+        when_info.append(f"Event details: {email_context['events'][0]}")
+    
+    sections['when'] = ' '.join(when_info) if when_info else "No specific timeline mentioned"
+    
+    # Enhanced "Who" section
+    if data['audience']:
+        sections['who'] = data['audience']
+    else:
+        # Try to infer audience from content
+        if 'all students' in original_text.lower():
+            sections['who'] = "All students"
+        elif 'final year' in original_text.lower():
+            sections['who'] = "Final year students"
+        elif 'first year' in original_text.lower():
+            sections['who'] = "First year students"
+        else:
+            sections['who'] = "All students"
+    
+    # Enhanced "Action Required" section with clear steps
+    action_required = []
+    
+    # Add specific instructions from email context
+    if email_context.get('instructions'):
+        for instruction in email_context['instructions']:
+            cleaned = _clean_instruction(instruction)
+            if cleaned:  # Only add non-None cleaned instructions
+                action_required.append(cleaned)
+    
+    # Add form-related actions
+    if data['form_link']:
+        action_required.append("Complete the online registration form")
+    
+    # Add document-related actions
+    if data['required_docs']:
+        action_required.append(f"Prepare required documents: {', '.join(data['required_docs'][:2])}")
+    
+    # Add fee-related actions
+    if data['fee']:
+        action_required.append(f"Make fee payment of {data['fee']}")
+    
+    # Fallback to detected action points
+    if not action_required and data['action_points']:
+        action_required.append(data['action_points'][0])
+    
+    sections['action_required'] = '; '.join(action_required) if action_required else "Please read the full email for details"
+    
+    # Enhanced "Important Details" section
+    details = []
+    
+    # Fee information
+    if data['fee']:
+        details.append(f"Fee amount: {data['fee']}")
+    
+    # Required documents with more context
+    if data['required_docs']:
+        doc_list = ', '.join(data['required_docs'][:3])
+        details.append(f"Required documents: {doc_list}")
+    
+    # Venue information
+    if data['venue']:
+        details.append(f"Venue/Location: {data['venue']}")
+    
+    # Add consequences if mentioned
+    if email_context.get('consequences'):
+        for consequence in email_context['consequences']:
+            details.append(f"Important: {_clean_instruction(consequence)}")
+    
+    sections['details'] = details
+    
+    # Enhanced Contact Information
+    contacts = []
+    if data['emails']:
+        contacts.append(f"Email: {data['emails'][0]}")
+    if data['phones']:
+        contacts.append(f"Phone: {data['phones'][0]}")
+    
+    # Add office hours or contact timing if mentioned
+    office_hours = re.search(r"office\s+hours?[:\-]\s*([^\.\n]{10,50})", original_text, re.IGNORECASE)
+    if office_hours:
+        contacts.append(f"Office hours: {office_hours.group(1)}")
+    
+    sections['contact'] = contacts
+    
+    return sections
+
+
+def _clean_instruction(instruction: str) -> str:
+    """Clean and format instruction text for better readability."""
+    # Remove common email artifacts
+    cleaned = re.sub(r'\s+', ' ', instruction)
+    cleaned = re.sub(r'^(students?\s+are\s+requested\s+to|please\s+|kindly\s+)', '', cleaned, flags=re.IGNORECASE)
+    
+    # Remove redundant phrases
+    cleaned = re.sub(r'\b(by|on|before)\s+\d{1,2}(st|nd|rd|th)?\s+\w+\s+\d{4}\b', '', cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r'\b(january|february|march|april|may|june|july|august|september|october|november|december)\s+\d{1,2}(st|nd|rd|th)?,?\s+\d{4}\b', '', cleaned, flags=re.IGNORECASE)
+    
+    # Clean up extra spaces and trim
+    cleaned = re.sub(r'\s+', ' ', cleaned).strip()
+    
+    # Remove very short or meaningless instructions
+    if len(cleaned) < 10 or cleaned.lower() in ['submit', 'register', 'apply', 'contact']:
+        return None
+    
+    # Capitalize first letter
+    if cleaned:
+        cleaned = cleaned[0].upper() + cleaned[1:]
+    
+    # Ensure it ends with proper punctuation
+    if cleaned and not cleaned.endswith(('.', '!', '?')):
+        cleaned += '.'
+    
+    return cleaned
+
+
+def _create_structured_summary(data: Dict[str, Any], original_text: str = "") -> Dict[str, Any]:
+    """Create a well-structured summary with clear sections."""
+    # Use enhanced email summary for better clarity
+    return _create_enhanced_email_summary(data, original_text)
+
+
+def _create_bullet_summary(sections: Dict[str, Any]) -> List[str]:
+    """Create clear, email-focused bullet summary."""
+    bullets = []
+    
+    # Header information with urgency
+    urgency = sections.get('header', {}).get('urgency', 'low')
+    notice_type = sections.get('header', {}).get('type', 'General Notice')
+    
+    if urgency == 'high':
+        bullets.append("🚨 URGENT - " + notice_type)
+    elif urgency == 'medium':
+        bullets.append("⚠️ IMPORTANT - " + notice_type)
+    else:
+        bullets.append(f"📋 {notice_type}")
+    
+    # Clear summary of what the email is about
+    if sections.get('what'):
+        bullets.append(f"📝 {sections['what']}")
+    
+    # Timeline with emphasis on urgency
+    if sections.get('when'):
+        when_text = sections['when']
+        if 'DUE TODAY' in when_text:
+            bullets.append(f"🔥 {when_text}")
+        elif 'Due tomorrow' in when_text:
+            bullets.append(f"⚠️ {when_text}")
+        elif 'Only' in when_text and 'days left' in when_text:
+            bullets.append(f"⏰ {when_text}")
+        else:
+            bullets.append(f"📅 {when_text}")
+    
+    # Target audience
+    if sections.get('who'):
+        bullets.append(f"👥 {sections['who']}")
+    
+    # Clear action steps
+    if sections.get('action_required'):
+        action_text = sections['action_required']
+        # Split multiple actions and make them clearer
+        if ';' in action_text:
+            actions = [a.strip() for a in action_text.split(';')]
+            for i, action in enumerate(actions, 1):
+                bullets.append(f"✅ Step {i}: {action}")
+        else:
+            bullets.append(f"✅ {action_text}")
+    
+    # Important details with better formatting
+    if sections.get('details'):
+        for detail in sections['details']:
+            if 'Important:' in detail:
+                bullets.append(f"⚠️ {detail}")
+            elif 'Fee amount:' in detail:
+                bullets.append(f"💰 {detail}")
+            elif 'Required documents:' in detail:
+                bullets.append(f"📄 {detail}")
+            elif 'Venue/Location:' in detail:
+                bullets.append(f"📍 {detail}")
+            else:
+                bullets.append(f"ℹ️ {detail}")
+    
+    # Contact information
+    if sections.get('contact'):
+        for contact in sections['contact']:
+            if 'Email:' in contact:
+                bullets.append(f"📧 {contact}")
+            elif 'Phone:' in contact:
+                bullets.append(f"📞 {contact}")
+            elif 'Office hours:' in contact:
+                bullets.append(f"🕒 {contact}")
+            else:
+                bullets.append(f"📞 {contact}")
+    
+    return bullets
+
+
 def summarize_text(text: str) -> Dict[str, Any]:
-    """Produce a structured bullet-point summary noting key details.
-    Returns dict with summary lines, links, and detected date/time.
+    """Produce a clear, structured summary with enhanced readability.
+    Returns dict with organized summary sections, links, and key details.
     """
     if not text or not text.strip():
-        return {"summary": [], "links": []}
+        return {"summary": [], "links": [], "summary_sections": {}}
 
     links = _normalize_links(text)
     clean_text = _remove_boilerplate(_clean_text(text))
@@ -384,61 +799,38 @@ def summarize_text(text: str) -> Dict[str, Any]:
     action_points = _find_actions(sentences)
     form_link = _select_form_link(links)
     required_docs = _extract_required_docs(clean_text)
+    
+    # Determine urgency and priority
+    urgency = _detect_urgency(clean_text, date_str)
+    notice_type = _classify_notice_type(clean_text, action)
 
-    bullets: List[str] = []
+    # Create structured summary sections with original text context
+    summary_sections = _create_structured_summary({
+        'notice_type': notice_type,
+        'urgency': urgency,
+        'keywords': keywords,
+        'action': action,
+        'action_points': action_points,
+        'audience': audience,
+        'fee': fee,
+        'required_docs': required_docs,
+        'form_link': form_link,
+        'emails': emails,
+        'phones': phones,
+        'venue': venue_hint,
+        'date_str': date_str,
+        'time_str': time_str
+    }, clean_text)
 
-    if keywords:
-        bullets.append(f"Topic: {', '.join(keywords[:3])}.")
-    else:
-        bullets.append(f"Update: {action}.")
-
-    if action_points:
-        bullets.append(f"Action: {action_points[0]}" if not action_points[0].endswith('.') else f"Action: {action_points[0]}")
-    else:
-        # fallback to canonical action
-        if action and action != "update":
-            bullets.append(f"Action: {action}.")
-
-    # when/where
-    def _fmt_date_human(ds: str) -> str:
-        try:
-            d = datetime.strptime(ds, "%Y-%m-%d")
-            return d.strftime("%d %b %Y (%a)")
-        except Exception:
-            return ds
-
-    # Always show date/time if found
-    if date_str and time_str:
-        bullets.append(f"WHEN: {_fmt_date_human(date_str)} {time_str}.")
-    elif date_str:
-        bullets.append(f"WHEN: {_fmt_date_human(date_str)}.")
-    elif time_str:
-        bullets.append(f"WHEN: {time_str}.")
-
-
-
-    if audience:
-        bullets.append(f"Who: {audience}.")
-
-    if fee:
-        bullets.append(f"Fee: {fee}.")
-
-    if required_docs:
-        bullets.append(f"Required: {', '.join(required_docs[:3])}.")
-
-
-
-    # indicate presence of form without duplicating link in bullets (links are shown separately)
-    if form_link:
-        bullets.append("Form: available in links below.")
-
-    # keep it concise
-    bullets = [b.strip() for b in bullets if b.strip()]
-    bullets = bullets[:8]
+    # Legacy bullet format for backward compatibility
+    bullets = _create_bullet_summary(summary_sections)
 
     return {
         "summary": bullets,
+        "summary_sections": summary_sections,
         "links": links,
         "date": date_str,
         "time": time_str,
+        "urgency": urgency,
+        "notice_type": notice_type
     }

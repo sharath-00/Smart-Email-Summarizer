@@ -18,14 +18,19 @@
         .card:hover{box-shadow:0 4px 12px rgba(0,0,0,0.15); transform:translateY(-1px);}
         h1,h2,h3,h4,h5,h6,.card-title{ color:var(--black); font-weight:600; }
         .text-muted{ color:var(--gray-500) !important; }
-        .btn-primary{background:var(--teal-600); border-color:var(--teal-600); color:white; font-weight:500; border-radius:8px; padding:0.5rem 1rem;} 
+
+        /* Smaller buttons */
+        .btn-primary, .btn-success, .btn-outline-secondary {
+            font-weight:500; border-radius:8px; padding:0.25rem 0.6rem; font-size:0.875rem;
+        }
+        .btn-primary{background:var(--teal-600); border-color:var(--teal-600); color:white;} 
         .btn-primary:hover{background:var(--teal-700); border-color:var(--teal-700); transform:translateY(-1px); box-shadow:0 4px 12px rgba(20,184,166,0.3);} 
-        .btn-outline-secondary{color:var(--gray-600); border-color:var(--gray-300); background:white; font-weight:500; border-radius:8px;} 
+        .btn-outline-secondary{color:var(--gray-600); border-color:var(--gray-300); background:white;} 
         .btn-outline-secondary:hover{background:var(--gray-50); border-color:var(--gray-400); color:var(--gray-700);}
+        .btn-success{background:var(--lavender-600); border-color:var(--lavender-600); color:white;} 
+        .btn-success:hover{background:var(--lavender-700); border-color:var(--lavender-700); transform:translateY(-1px); box-shadow:0 4px 12px rgba(168,85,247,0.3);}
         .link-badge{ max-width:100%; display:inline-block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; background:var(--lavender-100) !important; color:var(--lavender-800) !important; border:1px solid var(--lavender-200) !important; border-radius:6px; padding:0.25rem 0.5rem; }
         .badge{font-weight:500; border-radius:6px;}
-        .text-bg-info{background:var(--teal-100) !important; color:var(--teal-800) !important;}
-        .text-bg-warning{background:var(--lavender-100) !important; color:var(--lavender-800) !important;}
         .summary-list li{line-height:1.7; margin-bottom:0.5rem; color:var(--gray-700);}
     </style>
 </head>
@@ -39,18 +44,9 @@
                             <h5 class="card-title mb-1">Preview</h5>
                             <span class="badge bg-secondary">{{ preview.source }}</span>
                         </div>
-                        {% if preview.event_date or preview.event_time or preview.venue %}
-                            <div class="d-flex flex-wrap gap-2 my-3">
-                                {% if preview.event_date or preview.event_time %}
-                                    <span class="badge text-bg-info">WHEN: {{ preview.event_date }}{% if preview.event_time %} {{ preview.event_time }}{% endif %}</span>
-                                {% endif %}
-                                {% if preview.venue %}
-                                    <span class="badge text-bg-warning">VENUE: {{ preview.venue }}</span>
-                                {% endif %}
-                            </div>
-                        {% endif %}
+
                         {% if preview.summary_lines %}
-                            <ul>
+                            <ul class="summary-list">
                                 {% for line in preview.summary_lines %}
                                     <li>{{ line }}</li>
                                 {% endfor %}
@@ -58,6 +54,7 @@
                         {% else %}
                             <p class="text-muted">No summary extracted.</p>
                         {% endif %}
+
                         {% if preview.links %}
                             <div class="mt-2">
                                 <div class="text-muted small mb-1">Links</div>
@@ -71,6 +68,18 @@
                     </div>
                 </div>
 
+                <!-- Functional Add to Calendar button only -->
+                {% if preview.event_date %}
+                    <a href="https://calendar.google.com/calendar/render?action=TEMPLATE
+                        &text={{ preview.subject }}
+                        &details={{ preview.summary_lines | join(' ') }}
+                        &dates={{ preview.event_date | replace('-', '') }}T{{ (preview.event_time or '0000') | replace(':', '') }}00Z"
+                       target="_blank"
+                       class="btn btn-success mb-3">
+                        Add to Google Calendar
+                    </a>
+                {% endif %}
+
                 <form action="/save_summary" method="post" class="d-flex gap-2">
                     <input type="hidden" name="subject" value="{{ preview.subject }}">
                     <input type="hidden" name="source" value="{{ preview.source }}">
@@ -78,7 +87,6 @@
                     <input type="hidden" name="links" value='{{ preview.links | tojson }}'>
                     <input type="hidden" name="event_date" value="{{ preview.event_date }}">
                     <input type="hidden" name="event_time" value="{{ preview.event_time }}">
-                    <input type="hidden" name="venue" value="{{ preview.venue }}">
                     <button type="submit" class="btn btn-primary">Save</button>
                     <a href="/" class="btn btn-outline-secondary">Discard</a>
                 </form>
@@ -86,4 +94,4 @@
         </div>
     </div>
 </body>
-</html> 
+</html>
